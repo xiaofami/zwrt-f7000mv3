@@ -25,7 +25,7 @@
 | 文件系统 | UBI 1864 个可用擦除块、0 坏块；`/overlay` 可用约 189 MiB（193,624 KB） |
 | 内存 | 总计 448,128 kB，可用约 329 MiB |
 | 有线网口 | `lan1`、`lan2`、`lan3`、`lan4` 全部注册（对应 SMAC0..3）；接在 `lan2` 的电脑协商 1000 Mb/s 全双工 |
-| 光模块 | GN28L97 XG-PON；校准状态 `calib_status=applied`，来源 `bob_GN28L96_gpon.bin`，分区 `mtd2`；未插光纤时状态 O1、LOS=1 属正常 |
+| 光模块 | GN28L97 XG-PON；校准状态 `calib_status=applied`，来源 `bob_GN28L96_gpon.bin`，分区 `mtd2`；2026-12-27 接光纤实测正常：PON O5、LOID 认证成功、OMCI 就绪，收光 -18.45 dBm、发光 1.69 dBm、模块温度 55.3 °C、供电 3.328 V |
 | USB | 两个 xHCI 控制器均正常；实测插入 64 GB U 盘识别为 `/dev/sda`（SuperSpeed） |
 | 指示灯 | 9 个逻辑灯全部注册：`green:power`、`green:pon`、`red:los`、`green:lan1..4`、`green:usb1`、`green:usb2` |
 | 芯片自检 | `zwrt-ppu-selftest --all`：通过 8 项、失败 0 项、跳过 2 项 |
@@ -47,7 +47,7 @@
 | 指示灯 | 9 个逻辑灯全部注册，**实测物理指示灯全部正常**（2026-12-26 核对） |
 | Reset 键引脚 | 仍沿用 F7005MV3/F7015MV3 的候选值（gpio0.4），未单独验证长按触发行为（目前也没有可用 bootweb）；不影响日常使用 |
 | USB 自检 | `zwrt-ppu-selftest` 里 USB 一项显示跳过，但两个 xHCI 都工作，插 U 盘能识别为块设备。默认包集只带 `kmod-usb-storage`，没有自动挂载和文件系统模块，U 盘需要手动挂载 |
-| 光口实测 | 只验证了未插光纤时状态正常、校准已加载；接上光纤后的 O5 注册与光功率尚未实测 |
+| 光口实测 | 2026-12-27 已接光纤实测正常：PON O5（Operation）、业务通道就绪、LOID 认证成功、OMCI 就绪；收光 -18.45 dBm、发光 1.69 dBm，光模块温度 55.3 °C、电压 3.328 V，校准状态 `applied`（`bob_GN28L96_gpon.bin`，mtd2）。未插纤时状态 O1、LOS=1 属正常 |
 | 网口插线 | 只实测了 `lan2` 接电脑千兆；`lan1`、`lan3`、`lan4` 驱动均注册但未逐一插线 |
 | U-Boot 环境变量 | 仍保留刷机时的三段式（kernel → kernel2 → zxboot）。第一段直接成功，后两段指向的区域已被覆盖，属无害残留；新系统下这几个分区只读，清理需要进 U-Boot 控制台 |
 | bootweb | **目前没有可用版本**，详见第六节 |
@@ -71,7 +71,7 @@
 | 原厂环境变量差异 | 只有 3 项不同：`bootargs` 的 `vid`（11 对 5）、`versioninfo`（P1N18 对 P1N19）、`fdtcontroladdr` | 解出两份 env 文本逐行比对 |
 | 原厂系统 | 都是 Linux 5.4.196 + JFFS2 根文件系统；解包后 1079 个共同文件的内容逐字节相同 | 解包两份原厂 `rootfs` 后做文件哈希比对 |
 | 板级引脚初始化脚本 | 原厂 `etc/rcS.d/S45BSP_power_and_driver_cap` 对 `vid=5` 和 `vid=11` 写入相同的四组光口/时钟寄存器值 | 查看原厂 rootfs 的同名脚本 |
-| 光模块 | 都是 GN28L97 XG-PON；光 I2C 在 gpio0.9/gpio0.10；激光控制脚 gpio2.2 低有效 | 原厂启动日志 `GN28L97 found`、原厂设备树 |
+| 光模块 | 都是 GN28L97 XG-PON；光 I2C 在 gpio0.9/gpio0.10；激光控制脚 gpio2.2 低有效；F7000MV3 接纤实测 O5、校准确认 `applied` | 原厂启动日志 `GN28L97 found`、原厂设备树；刷机后 `zte-ponctl ddm` |
 | 光校准数据 | `parameter tags` 里的 JFFS2 都包含同名、同大小、同格式的 `bob_GN28L96_gpon.bin`（1028 字节）。F7000MV3 的 JFFS2 在分区内偏移 `0xa0000`，F7005MV3 在 `0x20000`；ZWRT 的读取代码会遍历所有擦除块自动寻找，不写死偏移 | 解包参数区 JFFS2；刷机后 `zte-ponctl ddm` 看是否 `applied` |
 | 光校准模板文件 | 原厂 rootfs 自带的 `BOB_GN28L96_GPON_ZX279133_11.bin` 与 `_5.bin` 哈希完全相同，只是通用模板 | 比对两份 rootfs 里的模板文件 |
 | USB | 都是 USB 3.0 + USB 2.0 两个 xHCI 控制器（寄存器基址 `15008000` 与 `15010000`） | 原厂启动日志、刷机后 `dmesg` 和 `/sys/bus/usb/devices` |
@@ -307,6 +307,7 @@ README.md                           本文件
 | 2026-12-26 | `4060928` | 新增开权限安装版（rw）工作流，用于将来安装 bootweb 前打开 `u-boot`/`others` 写权限 |
 | 2026-12-26 | `1d4adaf` | 用中文重写 README：目前成果、与 F7005MV3 的对比、固件选择、刷机说明、bootweb 现状 |
 | 2026-12-26 | 本次 | 新增干净默认版（clean）工作流，持续自动编译 258 包干净默认固件；README 更新为指示灯实测全部正常 |
+| 2026-12-27 | 本次 | 接光纤实测正常（PON O5、LOID 认证成功、OMCI 就绪，收光 -18.45 dBm、发光 1.69 dBm，校准 `applied`）；README 已知问题与验收状态更新 |
 
 最新构建和产物请以仓库 Actions 与 Releases 页面为准。
 
