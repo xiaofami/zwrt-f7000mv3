@@ -1,0 +1,253 @@
+name: Build ZWRT F7000MV3 clean default
+
+# Clean upstream default ONU package set build for ZTE ZXHN F7000MV3:
+# same as the first working build (258 packages, no audit/oc/plugin extras),
+# normal read-only DTS (u-boot / others / parameter tags stay read-only) and
+# the files/ overlay (first-boot removal of the phantom NPPT eth0 port).
+# Outputs: *-initramfs-clean.itb and *-squashfs-sysupgrade-clean.bin.
+# Only this workflow file is in its push path filter, so pushing it does not
+# trigger the plain/full or rw workflows.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-f7000mv3-clean.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-f7000mv3-clean-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      DEVICE: zte_f7000mv3
+      DEVICE_LABEL: F7000MV3
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Show runner resources
+        run: |
+          nproc
+          free -h
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /opt/az /usr/share/swift /var/lib/docker /var/lib/containerd \
+            /usr/local/go /usr/lib/jvm /usr/lib/mono /opt/microsoft
+          sudo apt-get clean
+          df -h /
+
+      - name: Add swap (avoid OOM during parallel build)
+        run: |
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 12G /swapfile \
+            || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 \
+            || echo "::warning::cannot create swapfile"
+          if [ -f /swapfile ]; then
+            sudo chmod 600 /swapfile || true
+            sudo mkswap /swapfile || true
+            sudo swapon /swapfile || echo "::warning::swapon failed"
+          fi
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves \
+            flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-distutils \
+            python3-setuptools rsync unzip zlib1g-dev file wget curl \
+            ca-certificates subversion libelf-dev swig time patch \
+            autoconf automake autopoint bzip2 libtool pkg-config libzstd-dev \
+            cpio device-tree-compiler lzma xz-utils ccache
+          df -h /
+
+      - name: Clone upstream fxfall/ZWRT (next)
+        id: upstream
+        run: |
+          git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git ZWRT
+          cd ZWRT
+          SHA=$(git rev-parse --short HEAD)
+          echo "upstream_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag_date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "ZWRT_UPSTREAM $SHA $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Inject F7000MV3 board files (normal read-only DTS)
+        run: |
+          set -eux
+          DST=ZWRT/target/linux/zte/files/arch/arm64/boot/dts/zte
+          cp -v board/zx279133-zte-f7000mv3.dts "$DST"/
+          cp -v board/zte_f7000mv3.mk ZWRT/target/linux/zte/image/boards/community/
+          mkdir -p ZWRT/files
+          cp -av files/. ZWRT/files/
+          chmod +x ZWRT/files/etc/uci-defaults/* 2>/dev/null || true
+          # Normal build: u-boot, others and parameter tags must stay read-only.
+          test "$(grep -c 'read-only;' "$DST"/zx279133-zte-f7000mv3.dts)" -eq 3
+          git -C ZWRT status --short
+
+      - name: Update and install feeds
+        working-directory: ZWRT
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore download cache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/dl
+          key: zwrt-f7000mv3-clean-dl-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-clean-dl-
+            zwrt-f7000mv3-dl-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/.ccache
+          key: zwrt-f7000mv3-clean-ccache-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-clean-ccache-
+            zwrt-f7000mv3-ccache-
+
+      - name: Configure F7000MV3 (clean upstream default packages + initramfs)
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          EOF
+          make defconfig 2>&1 | tee defconfig.log
+          echo "--- key symbols ---"
+          grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133_DEVICE|TARGET_ROOTFS_INITRAMFS|DEVEL|CCACHE)' .config | sort
+          grep -qx 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y' .config \
+            || { echo "::error::F7000MV3 device symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config \
+            || { echo "::error::initramfs symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          # clean default set: none of the optional audit/oc/plugin symbols may be on
+          for sym in CONFIG_PACKAGE_luci-app-zte-oc CONFIG_PACKAGE_luci-app-zte-audit \
+                     CONFIG_PACKAGE_zte-audit CONFIG_PACKAGE_luci-app-prism \
+                     CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_luci-app-zmesh; do
+            if grep -qx "${sym}=y" .config; then echo "BAD ${sym} must be off in clean default build"; exit 1; fi
+          done
+
+      - name: Download sources
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log \
+            || make -j4 download V=s 2>&1 | tee -a download.log
+
+      - name: Build firmware
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          ccache -z || true
+          make -j"$(nproc)" 2>&1 | tee build.log
+          ccache -s || true
+          df -h /
+
+      - name: Collect images and verify DTS read-only flags
+        working-directory: ZWRT
+        run: |
+          set -eux
+          mkdir -p ../out
+          BASE=bin/targets/zte/zx279133
+          find "$BASE" -maxdepth 1 -type f -print | sort
+          SYS=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3*squashfs-sysupgrade*.bin' | head -1)
+          test -n "$SYS"
+          cp -v "$SYS" "../out/$(basename "${SYS%.bin}")-clean.bin"
+          INIT=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3*initramfs*.itb' | head -1)
+          test -n "$INIT"
+          cp -v "$INIT" "../out/$(basename "${INIT%.itb}")-clean.itb"
+          MAN=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3.manifest' | head -1)
+          test -n "$MAN"
+          cp -v "$MAN" ../out/zwrt-zte-zx279133-zte_f7000mv3-clean.manifest
+          cp -v "$BASE/profiles.json" ../out/profiles.json
+
+          # Verify the DTB actually compiled into the image keeps the normal
+          # read-only flags: u-boot, others and parameter tags read-only.
+          DTB=$(find build_dir -type f -name 'zx279133-zte-f7000mv3.dtb' | head -1)
+          test -n "$DTB"
+          dtc -I dtb -O dts "$DTB" > ../out/f7000mv3-clean.compiled.dts
+          python3 - <<'PY'
+          import re, sys
+          text = open('../out/f7000mv3-clean.compiled.dts', encoding='utf-8').read()
+          want = {"u-boot": True, "others": True, "parameter tags": True,
+                  "kernel": False, "ubi": False}
+          seen = {}
+          for m in re.finditer(r'partition@[0-9a-fA-F]+\s*\{([^}]*)\}', text, re.S):
+              body = m.group(1)
+              lm = re.search(r'label\s*=\s*"([^"]+)"', body)
+              if not lm:
+                  continue
+              ro = bool(re.search(r'^\s*read-only\s*;', body, re.M))
+              seen[lm.group(1)] = ro
+          print("compiled DTB read-only map:", seen)
+          for name, expected in want.items():
+              if seen.get(name) != expected:
+                  sys.exit(f"DTB check failed: {name} read-only={seen.get(name)} expected={expected}")
+          with open('../out/clean-dtb-check.txt', 'w', encoding='utf-8') as f:
+              f.write("compiled DTB read-only map: %r\n" % (seen,))
+              f.write("PASS: u-boot/others/parameter tags read-only (normal clean build)\n")
+          print("PASS: DTB read-only flags as intended")
+          PY
+          (cd ../out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -lh ../out
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-clean-${{ steps.upstream.outputs.upstream_sha }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-clean-buildlogs-${{ github.run_id }}
+          path: |
+            ZWRT/build.log
+            ZWRT/defconfig.log
+            ZWRT/download.log
+            ZWRT/.config
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: zwrt-F7000MV3-clean-${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          name: ZWRT F7000MV3 clean default ${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          body: |
+            **干净默认版** 固件，适用于中国移动 **中兴 ZXHN F7000MV3**（上游 `fxfall/ZWRT` `next` @ `${{ steps.upstream.outputs.upstream_sha }}`）。
+
+            - 包集：上游默认 ONU 包集，共 258 个包；不含审计、频率调节和任何额外插件。
+            - 自带 `99-f7000mv3-drop-nppt-eth0` 首次启动脚本，不会出现不存在的 2.5G 端口。
+            - 设备树保持正常的只读分区设置（`u-boot`、`others`、`parameter tags` 只读），仅用于正常刷机，不是开权限安装版。
+            - 产物：`*-initramfs-clean.itb`（首次迁移或救砖用内存镜像）与 `*-squashfs-sysupgrade-clean.bin`（`sysupgrade -n` 闪存升级包），均已加 `-clean` 后缀以免与其他版本混淆。
+            - 刷前请核对 `SHA256SUMS.txt`；从原厂首次刷入的步骤见仓库 README 第四节。
+          files: out/*
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false

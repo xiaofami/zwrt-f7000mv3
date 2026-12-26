@@ -44,7 +44,8 @@
 
 | 项目 | 现状 |
 | --- | --- |
-| 指示灯与 Reset 键引脚 | 9 个灯都能注册，但具体引脚沿用 F7005MV3/F7015MV3 的候选值，**尚未逐个核对物理位置**；Reset 键 GPIO 同为候选值。不影响联网、光口、USB 和启动 |
+| 指示灯 | 9 个逻辑灯全部注册，**实测物理指示灯全部正常**（2026-12-26 核对） |
+| Reset 键引脚 | 仍沿用 F7005MV3/F7015MV3 的候选值（gpio0.4），未单独验证长按触发行为（目前也没有可用 bootweb）；不影响日常使用 |
 | USB 自检 | `zwrt-ppu-selftest` 里 USB 一项显示跳过，但两个 xHCI 都工作，插 U 盘能识别为块设备。默认包集只带 `kmod-usb-storage`，没有自动挂载和文件系统模块，U 盘需要手动挂载 |
 | 光口实测 | 只验证了未插光纤时状态正常、校准已加载；接上光纤后的 O5 注册与光功率尚未实测 |
 | 网口插线 | 只实测了 `lan2` 接电脑千兆；`lan1`、`lan3`、`lan4` 驱动均注册但未逐一插线 |
@@ -74,7 +75,7 @@
 | 光校准数据 | `parameter tags` 里的 JFFS2 都包含同名、同大小、同格式的 `bob_GN28L96_gpon.bin`（1028 字节）。F7000MV3 的 JFFS2 在分区内偏移 `0xa0000`，F7005MV3 在 `0x20000`；ZWRT 的读取代码会遍历所有擦除块自动寻找，不写死偏移 | 解包参数区 JFFS2；刷机后 `zte-ponctl ddm` 看是否 `applied` |
 | 光校准模板文件 | 原厂 rootfs 自带的 `BOB_GN28L96_GPON_ZX279133_11.bin` 与 `_5.bin` 哈希完全相同，只是通用模板 | 比对两份 rootfs 里的模板文件 |
 | USB | 都是 USB 3.0 + USB 2.0 两个 xHCI 控制器（寄存器基址 `15008000` 与 `15010000`） | 原厂启动日志、刷机后 `dmesg` 和 `/sys/bus/usb/devices` |
-| 指示灯名称 | 都是 9 个逻辑灯：电源、PON、LOS、LAN1～4、USB1、USB2 | 刷机后 `ls /sys/class/leds` |
+| 指示灯名称 | 都是 9 个逻辑灯：电源、PON、LOS、LAN1～4、USB1、USB2；F7000MV3 实测全部正常 | 刷机后 `ls /sys/class/leds` 并与实际灯位核对 |
 | U-Boot 版本线 | 都是 U-Boot 2021.01 的 ZTE 定制构建：F7000MV3 为 V2.0.0P1N18（2023-12-29），F7005MV3 为 V2.0.0P1N19（2024-05-07）；镜像均为加密容器 | 原厂 env 的 `versioninfo`、原厂 `u-boot` 分区 |
 | 原厂系统版本 | 都是 V2.3.0P1Nx 系列：F7000MV3 为 V2.3.0P1N3，F7005MV3 为 V2.3.0P1N11 | 原厂网页或 `/etc/version` |
 
@@ -107,7 +108,7 @@
 
 | 种类 | 包集 | 文件特征 | 适合谁 |
 | --- | --- | --- | --- |
-| **干净默认版** | 上游默认 ONU 包集，共 258 个包；不含审计、频率调节和任何额外插件 | 发布名 `zwrt-F7000MV3-<日期>-<提交>`；含 `initramfs.itb` 和 `squashfs-sysupgrade.bin` | 想要最小、最接近上游默认的人。目前只有**首次发布** `zwrt-F7000MV3-20261226-13e8d55` 是这个版本，它还没有包含 1.2 节的 `eth0` 修复（当前设备已手动修好） |
+| **干净默认版（clean）** | 上游默认 ONU 包集，共 258 个包；不含审计、频率调节和任何额外插件 | 发布名 `zwrt-F7000MV3-clean-<日期>-<提交>`；含 `initramfs-clean.itb` 和 `squashfs-sysupgrade-clean.bin`；自带 `eth0` 修复 | 想要最小、最接近上游默认的人，也是**日常想保持干净时的首选**。首次发布 `zwrt-F7000MV3-20261226-13e8d55` 是它的前身（尚未包含 `eth0` 修复；当前设备已手动修好） |
 | **标准版（plain）** | 干净默认版 + `luci-app-zte-oc`（含中文语言包）+ `luci-app-zte-audit` + `zte-audit`，共 262 个包 | 发布名带 `-plainfull`；`squashfs-sysupgrade.bin`、`initramfs.itb`、`.manifest` | **日常使用推荐**。比默认版多一个频率/超频调节页面和审计工具，其他都与上游默认一致；自带 `eth0` 修复 |
 | **完整版（full）** | 标准版 + 11 个显式选中的插件包：`luci-app-zte-iptv`、`zte-iptv-omcproxy`、`zte-iptv-msd`、`luci-app-prism`、`luci-app-flowproxy`、`mcfast`、`luci-app-lumen`、`luci-app-zmesh`、`zmeshd`、`zmeshd-ir`、`zmesh-ctl`，加上依赖后共 285 个包；**不生成** `initramfs.itb` | 发布名带 `-plainfull`；升级文件带 `-full` 后缀：`...-squashfs-sysupgrade-full.bin` | 需要 IPTV、Prism、FlowProxy、Lumen、ZMesh 等插件的人。包集与 F7005MV3 的「完整版」对应 |
 | **开权限安装版（rw）** | 与干净默认版相同的 258 包（不含审计、频率调节和插件），但设备树去掉了 `u-boot` 和 `others` 两个分区的只读属性 | 发布名带 `-rw`；升级文件带 `-rw` 后缀：`...-squashfs-sysupgrade-rw.bin`；发布页附有编译后设备树的只读属性检查结果 | **只用于给安装 bootweb 或改 U-Boot 环境变量做准备的临时固件**，不推荐日常使用；刷完后应刷回普通版本 |
@@ -118,7 +119,7 @@
 
 - **只想稳定日常用、想有审计和频率调节**：选**标准版（plain）**。
 - **需要 IPTV、Prism、FlowProxy、Lumen、ZMesh 等插件**：选**完整版（full）**。
-- **想尽量少装东西、贴近上游默认**：用**首次发布**的干净默认版（需要自己确认或手动处理 `eth0` 显示问题），或者刷入后执行一次 `eth0` 移除脚本。
+- **想尽量少装东西、贴近上游默认**：选**干净默认版（clean）**；后续构建已自带 `eth0` 修复。
 - **准备将来装 bootweb 或改 U-Boot 环境变量**：才用**开权限安装版（rw）**；目前没有可用 bootweb，普通用户不用选它。
 - 文件超过 15 MiB 是正常的（内核 16 MiB 分区 + 233 MiB UBI 分区布局，升级包里是内核加根文件系统）。
 
@@ -234,18 +235,20 @@ rw 版只做一件事：让 Linux 能写 `u-boot` 和 `others` 分区，为将�
 | --- | --- |
 | `zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb` | 标准版（plain）附带的引导镜像，用于首次从原厂迁移或救砖（内存运行） |
 | `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin` | 标准版（plain）的闪存升级包 |
+| `zwrt-zte-zx279133-zte_f7000mv3-initramfs-clean.itb` | 干净默认版（clean）附带的引导镜像 |
+| `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade-clean.bin` | 干净默认版（clean）的闪存升级包 |
 | `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade-full.bin` | 完整版（full）的闪存升级包 |
 | `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade-rw.bin` | 开权限安装版（rw）的闪存升级包，仅用于装 bootweb 前准备 |
-| `*.manifest` | 该固件包含的软件包清单，可用来核对包数和版本 |
+| `*.manifest` | 该固件包含的软件包清单，可用来核对包数和版本（文件名带 `-clean` / `-full` / `-rw` 后缀或没有后缀） |
 | `SHA256SUMS.txt` | 发布文件的 SHA256 校验值，刷前核对 |
-| `f7000mv3-rw.compiled.dts`、`rw-dtb-check.txt` | rw 版发布页里附带的设备树反编译结果和只读属性检查结论 |
+| `f7000mv3-clean.compiled.dts`、`clean-dtb-check.txt`；`f7000mv3-rw.compiled.dts`、`rw-dtb-check.txt` | clean 版和 rw 版发布页里附带的设备树反编译结果与只读属性检查结论 |
 
 ---
 
 ## 六、关于 bootweb：目前没有可用版本
 
 - F7005MV3 的预编译 bootweb（`bootweb-f7005-ubi.img`）不能用于 F7000MV3：它只认 F7005MV3 的板型和 U-Boot 指纹（N19/N22），而 F7000MV3 的 U-Boot 是 V2.0.0P1N18，`flash[0:0x20000]` 的 SHA256 为 `ffa88a072e85ac1dfe423d0144858003eda6d5a6d0fabf7cd7b0cb82117660ed`，不在白名单里；bootweb 内部还要求升级包板型为 `zte_f7005mv3`。
-- 为 F7000MV3 适配 bootweb 需要实机确认 U-Boot 重定位基址、`eth0`（内部千兆口）驱动结构、Reset 按键和 LED 引脚，而且要在 U-Boot 环境变量里加入「先加载 bootweb 再启动内核」的启动链。在没有 TTL 串口、且当前系统下 `u-boot`/`others` 只读（改不了环境变量）的情况下做这些验证风险过高，已暂缓。
+- 为 F7000MV3 适配 bootweb 需要实机确认 U-Boot 重定位基址、`eth0`（内部千兆口）驱动结构、Reset 按键引脚，而且要在 U-Boot 环境变量里加入「先加载 bootweb 再启动内核」的启动链。在没有 TTL 串口、且当前系统下 `u-boot`/`others` 只读（改不了环境变量）的情况下做这些验证风险过高，已暂缓。
 - **本仓库目前不提供 bootweb 镜像**；第四节第 3 小节的 rw 开权限安装版只是为了将来有条件时做准备，它本身不包含 bootweb。
 - 如果哪天真要安装 bootweb，基本思路是：刷 rw 版打开写权限 → 把适配并验证过的 bootweb 镜像写到 `others` 尾部 `0x4C0000` → 修改 U-Boot 环境变量让启动命令先尝试 bootweb、失败或正常返回后再启动内核 → 刷回正常固件。
 
@@ -255,21 +258,22 @@ rw 版只做一件事：让 Linux 能写 `u-boot` 和 `others` 分区，为将�
 
 ### 7.1 工作流
 
-仓库里有两套 GitHub Actions 工作流，都运行在 `ubuntu-22.04` 上：
+仓库里有三套 GitHub Actions 工作流，都运行在 `ubuntu-22.04` 上：
 
 | 工作流文件 | 触发条件 | 产物 |
 | --- | --- | --- |
 | `.github/workflows/build-f7000mv3.yml` | 推送到 `main` 且改动 `board/**`、`files/**` 或该工作流文件；也可在 Actions 页面手动运行 | 同时编译**标准版（plain）**和**完整版（full）**两个任务；成功后由 `publish` 任务合并发布 Release，标签形如 `zwrt-F7000MV3-<日期>-<提交>-plainfull` |
+| `.github/workflows/build-f7000mv3-clean.yml` | 推送到 `main` 且改动该工作流文件；也可手动运行 | 只编译**干净默认版（clean）**；成功后发布 Release，标签形如 `zwrt-F7000MV3-clean-<日期>-<提交>` |
 | `.github/workflows/build-f7000mv3-rw.yml` | 推送到 `main` 且改动 `rw/**` 或该工作流文件；也可手动运行 | 只编译**开权限安装版（rw）**；成功后发布 Release，标签形如 `zwrt-F7000MV3-rw-<日期>-<提交>` |
 
-共同步骤：清理磁盘、加 12 GiB 交换分区、安装编译依赖、浅克隆 `fxfall/ZWRT` 的 `next` 分支、注入板级文件和 `files/` 覆盖层（rw 工作流用 `rw/zx279133-zte-f7000mv3-rw.dts` 覆盖普通设备树）、更新并安装软件源、复用下载缓存和编译缓存、生成配置、下载源码、并行编译、收集产物并发布。标准版/完整版的配置与 F7005MV3 的构建仓库一致；rw 版使用「干净默认」配置，工作流里会显式检查插件类配置均未开启。rw 工作流在收集产物时还会反编译编译出来的设备树，逐分区检查只读属性：`u-boot`、`others` 必须可写，`parameter tags` 必须只读，任何一项不符就让构建失败。
+共同步骤：清理磁盘、加 12 GiB 交换分区、安装编译依赖、浅克隆 `fxfall/ZWRT` 的 `next` 分支、注入板级文件和 `files/` 覆盖层（rw 工作流用 `rw/zx279133-zte-f7000mv3-rw.dts` 覆盖普通设备树）、更新并安装软件源、复用下载缓存和编译缓存、生成配置、下载源码、并行编译、收集产物并发布。标准版/完整版的配置与 F7005MV3 的构建仓库一致；干净默认版和 rw 版使用同一套「干净默认」配置（上游默认 ONU 包 + initramfs），工作流里会显式检查插件类配置均未开启。干净默认版和 rw 版在收集产物时都会反编译编译出来的设备树，逐分区检查只读属性：干净默认版要求 `u-boot`、`others`、`parameter tags` 全部只读，rw 版要求 `u-boot`、`others` 可写而 `parameter tags` 只读，任何一项不符就让构建失败。
 
 注意：工作流每次实时克隆上游 `next` 分支，不固定上游提交；同一配置在不同日期编译可能得到不同的上游代码。需要复现某次固件时，以对应 Release 里记录的提交号为准。
 
 ### 7.2 自行触发编译
 
 - 在 Actions 页面选择对应工作流，点击「Run workflow」并选择 `main` 分支；
-- 或者修改对应路径下的文件后推送到 `main`。注意不要随意改 `board/`、`files/` 或 `rw/`，否则会自动触发新的编译。
+- 或者修改对应路径下的文件后推送到 `main`。注意不要随意改 `board/`、`files/` 或 `rw/`，否则会自动触发新的编译；干净默认版工作流只监听自己的文件，改动其他路径不会触发它。
 
 ### 7.3 本地目录结构
 
@@ -285,6 +289,7 @@ rw/
   README.md                         说明该变体的差异和用途
 .github/workflows/
   build-f7000mv3.yml                标准版 + 完整版
+  build-f7000mv3-clean.yml          干净默认版
   build-f7000mv3-rw.yml             开权限安装版
 README.md                           本文件
 ```
@@ -300,6 +305,8 @@ README.md                           本文件
 | 2026-12-26 | `1198e3e` | 新增 `99-f7000mv3-drop-nppt-eth0` 首次启动脚本，修复幽灵 2.5G 端口 |
 | 2026-12-26 | `2b22e7b` | 编译工作流扩展为标准版（plain）和完整版（full）双版本，包集与 F7005MV3 对应 |
 | 2026-12-26 | `4060928` | 新增开权限安装版（rw）工作流，用于将来安装 bootweb 前打开 `u-boot`/`others` 写权限 |
+| 2026-12-26 | `1d4adaf` | 用中文重写 README：目前成果、与 F7005MV3 的对比、固件选择、刷机说明、bootweb 现状 |
+| 2026-12-26 | 本次 | 新增干净默认版（clean）工作流，持续自动编译 258 包干净默认固件；README 更新为指示灯实测全部正常 |
 
 最新构建和产物请以仓库 Actions 与 Releases 页面为准。
 
