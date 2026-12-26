@@ -1,9 +1,13 @@
 name: Build ZWRT F7000MV3
 
-# Initial community port of ZTE ZXHN F7000MV3 (ZX279133, 4x 1GbE, vid=11)
-# onto fxfall/ZWRT (next). The board DTS + image profile live in board/ and
-# are injected into the upstream tree at build time; upstream source is not
-# modified otherwise.
+# Community port of ZTE ZXHN F7000MV3 (ZX279133, 4x 1GbE, vid=11) onto
+# fxfall/ZWRT (next). Builds two variants, matching the F7005MV3 build repo:
+#   plain: upstream default ONU packages + luci-app-zte-oc / luci-app-zte-audit / zte-audit
+#          + initramfs.itb
+#   full : plain + 14 plugin packages (IPTV / Prism / FlowProxy / mcfast / Lumen /
+#          ZMesh / OC / audit), no initramfs.itb
+# Board files in board/ and the files/ overlay are injected at build time; the
+# upstream source tree is otherwise untouched.
 
 on:
   workflow_dispatch:
@@ -25,6 +29,14 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [plain, full]
+    env:
+      VARIANT: ${{ matrix.variant }}
+      DEVICE: zte_f7000mv3
+      DEVICE_LABEL: F7000MV3
     steps:
       - name: Checkout build repo
         uses: actions/checkout@v4
@@ -74,20 +86,19 @@ jobs:
       - name: Clone upstream fxfall/ZWRT (next)
         id: upstream
         run: |
-          set -o pipefail
           git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git ZWRT
           cd ZWRT
-          SHA=$(git rev-parse --short HEAD)
-          echo "upstream_sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "tag_date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-          echo "ZWRT_UPSTREAM $SHA $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "upstream_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "ZWRT_UPSTREAM $(git rev-parse --short HEAD) $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Inject F7000MV3 board files
+      - name: Inject F7000MV3 board files and files overlay
         run: |
           set -eux
           cp -v board/zx279133-zte-f7000mv3.dts ZWRT/target/linux/zte/files/arch/arm64/boot/dts/zte/
           cp -v board/zte_f7000mv3.mk ZWRT/target/linux/zte/image/boards/community/
-          if [ -d files ]; then mkdir -p ZWRT/files && cp -av files/. ZWRT/files/; fi
+          mkdir -p ZWRT/files
+          cp -av files/. ZWRT/files/
+          chmod +x ZWRT/files/etc/uci-defaults/* 2>/dev/null || true
           git -C ZWRT status --short
 
       - name: Update and install feeds
@@ -100,19 +111,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ZWRT/dl
-          key: zwrt-f7000mv3-dl-${{ github.run_id }}
+          key: zwrt-f7000mv3-dl-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
+            zwrt-f7000mv3-dl-${{ matrix.variant }}-
             zwrt-f7000mv3-dl-
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: ZWRT/.ccache
-          key: zwrt-f7000mv3-ccache-${{ github.run_id }}
+          key: zwrt-f7000mv3-ccache-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
+            zwrt-f7000mv3-ccache-${{ matrix.variant }}-
             zwrt-f7000mv3-ccache-
 
-      - name: Configure F7000MV3 (upstream default packages + initramfs)
+      - name: Configure F7000MV3 (${{ matrix.variant }})
         working-directory: ZWRT
         run: |
           set -o pipefail
@@ -120,17 +133,96 @@ jobs:
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
           CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y
-          CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
+
+          if [ "$VARIANT" = "plain" ]; then
+            cat >> .config <<'EOF'
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_PACKAGE_luci-app-zte-oc=y
+          CONFIG_PACKAGE_luci-app-zte-audit=y
+          CONFIG_PACKAGE_zte-audit=y
+          EOF
+          else
+            cat >> .config <<'EOF'
+          # CONFIG_TARGET_ROOTFS_INITRAMFS is not set
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_PACKAGE_luci-app-zte-iptv=y
+          CONFIG_PACKAGE_zte-iptv-omcproxy=y
+          CONFIG_PACKAGE_zte-iptv-msd=y
+          CONFIG_PACKAGE_luci-app-prism=y
+          CONFIG_PACKAGE_luci-app-flowproxy=y
+          CONFIG_PACKAGE_mcfast=y
+          CONFIG_PACKAGE_luci-app-lumen=y
+          CONFIG_PACKAGE_luci-app-zmesh=y
+          CONFIG_PACKAGE_zmeshd=y
+          CONFIG_PACKAGE_zmeshd-ir=y
+          CONFIG_PACKAGE_zmesh-ctl=y
+          CONFIG_PACKAGE_luci-app-zte-oc=y
+          CONFIG_PACKAGE_luci-app-zte-audit=y
+          CONFIG_PACKAGE_zte-audit=y
+          EOF
+          fi
+
+          check() {
+            echo "--- key symbols"
+            grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133_DEVICE|TARGET_ROOTFS_INITRAMFS|DEVEL|CCACHE|BPF_TOOLCHAIN)' .config | sort || true
+            FAIL=0
+            for sym in \
+              CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3 \
+              CONFIG_CCACHE \
+              CONFIG_PACKAGE_luci-app-zte-oc \
+              CONFIG_PACKAGE_luci-app-zte-audit \
+              CONFIG_PACKAGE_zte-audit
+            do
+              if grep -qx "${sym}=y" .config; then echo "OK   ${sym}"; else echo "MISS ${sym}"; FAIL=1; fi
+            done
+            if [ "$VARIANT" = "plain" ]; then
+              if grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config; then echo "OK   INITRAMFS"; else echo "MISS INITRAMFS"; FAIL=1; fi
+            else
+              for sym in \
+                CONFIG_PACKAGE_luci-app-zte-iptv CONFIG_PACKAGE_zte-iptv-omcproxy CONFIG_PACKAGE_zte-iptv-msd \
+                CONFIG_PACKAGE_luci-app-prism CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_mcfast \
+                CONFIG_PACKAGE_luci-app-lumen CONFIG_PACKAGE_luci-app-zmesh CONFIG_PACKAGE_zmeshd \
+                CONFIG_PACKAGE_zmeshd-ir CONFIG_PACKAGE_zmesh-ctl CONFIG_BPF_TOOLCHAIN_HOST
+              do
+                if grep -qx "${sym}=y" .config; then echo "OK   ${sym}"; else echo "MISS ${sym}"; FAIL=1; fi
+              done
+              if grep -qx 'CONFIG_USE_LLVM_BUILD=y' .config; then echo "BAD  USE_LLVM_BUILD fallback"; FAIL=1; fi
+              if grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config; then echo "BAD  full variant should not build initramfs"; FAIL=1; fi
+            fi
+            return $FAIL
+          }
+
           make defconfig 2>&1 | tee defconfig.log
-          echo "--- key symbols ---"
-          grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133_DEVICE|TARGET_ROOTFS_INITRAMFS|DEVEL|CCACHE)' .config | sort
-          grep -qx 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y' .config \
-            || { echo "::error::F7000MV3 device symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
-          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config \
-            || { echo "::error::initramfs symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          if ! check; then
+            echo "==> retry defconfig after appending key symbols"
+            cat >> .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_luci-app-zte-oc=y
+          CONFIG_PACKAGE_luci-app-zte-audit=y
+          CONFIG_PACKAGE_zte-audit=y
+          EOF
+            if [ "$VARIANT" = "plain" ]; then
+              echo 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' >> .config
+            else
+              echo 'CONFIG_BPF_TOOLCHAIN_HOST=y' >> .config
+              for p in luci-app-zte-iptv zte-iptv-omcproxy zte-iptv-msd luci-app-prism luci-app-flowproxy mcfast luci-app-lumen luci-app-zmesh zmeshd zmeshd-ir zmesh-ctl; do
+                echo "CONFIG_PACKAGE_${p}=y" >> .config
+              done
+            fi
+            make defconfig 2>&1 | tee -a defconfig.log
+            if ! check; then
+              echo "::error::key symbols still missing after retry (see defconfig.log)"
+              tail -n 80 defconfig.log
+              exit 1
+            fi
+          fi
 
       - name: Download sources
         working-directory: ZWRT
@@ -148,27 +240,30 @@ jobs:
           ccache -s || true
           df -h /
 
-      - name: Collect images
+      - name: Collect images (${{ matrix.variant }})
         working-directory: ZWRT
         run: |
           set -eux
           mkdir -p ../out
-          find bin/targets -type f -print | sort
-          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
-            \( -name '*f7000mv3*' -o -name 'profiles.json' -o -name 'sha256sums' \) \
-            -exec cp -v {} ../out/ \;
+          BASE=bin/targets/zte/zx279133
+          find "$BASE" -maxdepth 1 -type f -print | sort
+          if [ "$VARIANT" = "plain" ]; then
+            find "$BASE" -maxdepth 1 -type f \( -name '*f7000mv3*' -o -name 'profiles.json' \) -exec cp -v {} ../out/ \;
+          else
+            SYS=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3*squashfs-sysupgrade.bin' | head -1)
+            test -n "$SYS"
+            cp -v "$SYS" "../out/$(basename "${SYS%.bin}")-full.bin"
+            MAN=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3.manifest' | head -1)
+            test -n "$MAN"
+            cp -v "$MAN" ../out/zwrt-zte-zx279133-zte_f7000mv3-full.manifest
+            cp -v "$BASE/profiles.json" ../out/profiles-full.json
+          fi
           ls -lh ../out
-
-      - name: Write checksums
-        working-directory: out
-        run: |
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-F7000MV3-${{ steps.upstream.outputs.upstream_sha }}
+          name: zwrt-F7000MV3-${{ matrix.variant }}-${{ steps.upstream.outputs.upstream_sha }}
           path: out/*
           if-no-files-found: error
           retention-days: 90
@@ -177,7 +272,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-F7000MV3-buildlogs-${{ github.run_id }}
+          name: zwrt-F7000MV3-buildlogs-${{ matrix.variant }}-${{ github.run_id }}
           path: |
             ZWRT/build.log
             ZWRT/defconfig.log
@@ -186,21 +281,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zwrt-F7000MV3-*
+          path: dist
+          merge-multiple: true
+
+      - name: List and checksum
+        working-directory: dist
+        run: |
+          set -eux
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          SHA=$(git ls-remote https://github.com/fxfall/ZWRT.git refs/heads/next | cut -f1 | cut -c1-7)
+          echo "tag=zwrt-F7000MV3-$(date -u +%Y%m%d)-${SHA}-plainfull" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
-        if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: zwrt-F7000MV3-${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
-          name: ZWRT F7000MV3 ${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ZWRT F7000MV3 ${{ steps.tag.outputs.tag }}
           body: |
-            ZWRT (`fxfall/ZWRT` next) build for **ZTE ZXHN F7000MV3** (initial community port).
+            ZWRT (`fxfall/ZWRT` next @ `${{ steps.tag.outputs.sha }}`) builds for **ZTE ZXHN F7000MV3** (initial community port).
 
-            - Upstream commit: `${{ steps.upstream.outputs.upstream_sha }}`
-            - Board files: `board/zx279133-zte-f7000mv3.dts`, `board/zte_f7000mv3.mk` (injected at build time, upstream source unmodified)
-            - First flash: `*-initramfs.itb` via kernel2 transition or TTL+TFTP; then `sysupgrade -n ...squashfs-sysupgrade.bin`
-            - LED / reset-key GPIOs are Candidate until verified on real hardware.
+            - `plain`: upstream default ONU packages + luci-app-zte-oc / luci-app-zte-audit / zte-audit; includes `*-initramfs.itb` and `*-squashfs-sysupgrade.bin`.
+            - `full`: plain + 14 plugin packages (IPTV / Prism / FlowProxy / mcfast / Lumen / ZMesh / OC / audit); sysupgrade file has `-full` suffix, no initramfs.
+            - First-boot overlay drops the unused NPPT `eth0` conduit from `board.json` / `br-lan` (no phantom 2.5GbE port in Port status).
+            - First flash: plain `*-initramfs.itb` via kernel2 transition or TTL+TFTP; then `sysupgrade -n`.
             - Verify `SHA256SUMS.txt` before flashing.
-          files: out/*
+          files: dist/*
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
