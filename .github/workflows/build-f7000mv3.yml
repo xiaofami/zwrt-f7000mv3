@@ -1,0 +1,204 @@
+name: Build ZWRT F7000MV3
+
+# Initial community port of ZTE ZXHN F7000MV3 (ZX279133, 4x 1GbE, vid=11)
+# onto fxfall/ZWRT (next). The board DTS + image profile live in board/ and
+# are injected into the upstream tree at build time; upstream source is not
+# modified otherwise.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'board/**'
+      - '.github/workflows/build-f7000mv3.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-f7000mv3-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Show runner resources
+        run: |
+          nproc
+          free -h
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /opt/az /usr/share/swift /var/lib/docker /var/lib/containerd \
+            /usr/local/go /usr/lib/jvm /usr/lib/mono /opt/microsoft
+          sudo apt-get clean
+          df -h /
+
+      - name: Add swap (avoid OOM during parallel build)
+        run: |
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 12G /swapfile \
+            || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 \
+            || echo "::warning::cannot create swapfile"
+          if [ -f /swapfile ]; then
+            sudo chmod 600 /swapfile || true
+            sudo mkswap /swapfile || true
+            sudo swapon /swapfile || echo "::warning::swapon failed"
+          fi
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves \
+            flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-distutils \
+            python3-setuptools rsync unzip zlib1g-dev file wget curl \
+            ca-certificates subversion libelf-dev swig time patch \
+            autoconf automake autopoint bzip2 libtool pkg-config libzstd-dev \
+            cpio device-tree-compiler lzma xz-utils ccache
+          df -h /
+
+      - name: Clone upstream fxfall/ZWRT (next)
+        id: upstream
+        run: |
+          set -o pipefail
+          git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git ZWRT
+          cd ZWRT
+          SHA=$(git rev-parse --short HEAD)
+          echo "upstream_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag_date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "ZWRT_UPSTREAM $SHA $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Inject F7000MV3 board files
+        run: |
+          set -eux
+          cp -v board/zx279133-zte-f7000mv3.dts ZWRT/target/linux/zte/files/arch/arm64/boot/dts/zte/
+          cp -v board/zte_f7000mv3.mk ZWRT/target/linux/zte/image/boards/community/
+          git -C ZWRT status --short
+
+      - name: Update and install feeds
+        working-directory: ZWRT
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore download cache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/dl
+          key: zwrt-f7000mv3-dl-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-dl-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/.ccache
+          key: zwrt-f7000mv3-ccache-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-ccache-
+
+      - name: Configure F7000MV3 (upstream default packages + initramfs)
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          EOF
+          make defconfig 2>&1 | tee defconfig.log
+          echo "--- key symbols ---"
+          grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133_DEVICE|TARGET_ROOTFS_INITRAMFS|DEVEL|CCACHE)' .config | sort
+          grep -qx 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y' .config \
+            || { echo "::error::F7000MV3 device symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config \
+            || { echo "::error::initramfs symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+
+      - name: Download sources
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log \
+            || make -j4 download V=s 2>&1 | tee -a download.log
+
+      - name: Build firmware
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          ccache -z || true
+          make -j"$(nproc)" 2>&1 | tee build.log
+          ccache -s || true
+          df -h /
+
+      - name: Collect images
+        working-directory: ZWRT
+        run: |
+          set -eux
+          mkdir -p ../out
+          find bin/targets -type f -print | sort
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
+            \( -name '*f7000mv3*' -o -name 'profiles.json' -o -name 'sha256sums' \) \
+            -exec cp -v {} ../out/ \;
+          ls -lh ../out
+
+      - name: Write checksums
+        working-directory: out
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-${{ steps.upstream.outputs.upstream_sha }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-buildlogs-${{ github.run_id }}
+          path: |
+            ZWRT/build.log
+            ZWRT/defconfig.log
+            ZWRT/download.log
+            ZWRT/.config
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: zwrt-F7000MV3-${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          name: ZWRT F7000MV3 ${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          body: |
+            ZWRT (`fxfall/ZWRT` next) build for **ZTE ZXHN F7000MV3** (initial community port).
+
+            - Upstream commit: `${{ steps.upstream.outputs.upstream_sha }}`
+            - Board files: `board/zx279133-zte-f7000mv3.dts`, `board/zte_f7000mv3.mk` (injected at build time, upstream source unmodified)
+            - First flash: `*-initramfs.itb` via kernel2 transition or TTL+TFTP; then `sysupgrade -n ...squashfs-sysupgrade.bin`
+            - LED / reset-key GPIOs are Candidate until verified on real hardware.
+            - Verify `SHA256SUMS.txt` before flashing.
+          files: out/*
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
