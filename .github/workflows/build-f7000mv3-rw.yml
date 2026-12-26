@@ -1,0 +1,266 @@
+name: Build ZWRT F7000MV3 RW installer
+
+# Special "RW installer" build of ZTE ZXHN F7000MV3 (same clean upstream default
+# ONU package set as the first working build, no audit/oc/plugin extras).
+# The ONLY difference from the normal build: the injected DTS drops
+# `read-only;` from the `u-boot` and `others` partitions so that, once booted,
+# Linux root can write:
+#   - /dev/mtd0 @ 0x280000 : U-Boot env (bootcmd -> chain-load bootweb first)
+#   - /dev/mtd1 @ 0x1C0000 : bootweb slot (flash 0x4C0000, last 256 KiB of others)
+# `parameter tags` (optical calibration) stays read-only.
+# After bootweb + env are installed, flash back a normal build.
+# Paths are kept under rw/ so pushing this does not trigger the plain/full
+# build workflow (its paths filter only matches board/**, files/** and its own
+# workflow file).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'rw/**'
+      - '.github/workflows/build-f7000mv3-rw.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-f7000mv3-rw-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      DEVICE: zte_f7000mv3
+      DEVICE_LABEL: F7000MV3
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Show runner resources
+        run: |
+          nproc
+          free -h
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /opt/az /usr/share/swift /var/lib/docker /var/lib/containerd \
+            /usr/local/go /usr/lib/jvm /usr/lib/mono /opt/microsoft
+          sudo apt-get clean
+          df -h /
+
+      - name: Add swap (avoid OOM during parallel build)
+        run: |
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 12G /swapfile \
+            || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 \
+            || echo "::warning::cannot create swapfile"
+          if [ -f /swapfile ]; then
+            sudo chmod 600 /swapfile || true
+            sudo mkswap /swapfile || true
+            sudo swapon /swapfile || echo "::warning::swapon failed"
+          fi
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves \
+            flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-distutils \
+            python3-setuptools rsync unzip zlib1g-dev file wget curl \
+            ca-certificates subversion libelf-dev swig time patch \
+            autoconf automake autopoint bzip2 libtool pkg-config libzstd-dev \
+            cpio device-tree-compiler lzma xz-utils ccache
+          df -h /
+
+      - name: Clone upstream fxfall/ZWRT (next)
+        id: upstream
+        run: |
+          git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git ZWRT
+          cd ZWRT
+          SHA=$(git rev-parse --short HEAD)
+          echo "upstream_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag_date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "ZWRT_UPSTREAM $SHA $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Inject F7000MV3 board files (RW DTS overrides stock DTS)
+        run: |
+          set -eux
+          DST=ZWRT/target/linux/zte/files/arch/arm64/boot/dts/zte
+          cp -v board/zx279133-zte-f7000mv3.dts "$DST"/
+          cp -v rw/zx279133-zte-f7000mv3-rw.dts "$DST"/zx279133-zte-f7000mv3.dts
+          cp -v board/zte_f7000mv3.mk ZWRT/target/linux/zte/image/boards/community/
+          mkdir -p ZWRT/files
+          cp -av files/. ZWRT/files/
+          chmod +x ZWRT/files/etc/uci-defaults/* 2>/dev/null || true
+          # Fail early if the RW DTS lost the wrong read-only attributes.
+          test "$(grep -c 'read-only;' "$DST"/zx279133-zte-f7000mv3.dts)" -eq 1
+          git -C ZWRT status --short
+
+      - name: Update and install feeds
+        working-directory: ZWRT
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore download cache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/dl
+          key: zwrt-f7000mv3-rw-dl-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-rw-dl-
+            zwrt-f7000mv3-dl-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ZWRT/.ccache
+          key: zwrt-f7000mv3-rw-ccache-${{ github.run_id }}
+          restore-keys: |
+            zwrt-f7000mv3-rw-ccache-
+            zwrt-f7000mv3-ccache-
+
+      - name: Configure F7000MV3 (clean upstream default packages + initramfs)
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          EOF
+          make defconfig 2>&1 | tee defconfig.log
+          echo "--- key symbols ---"
+          grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133_DEVICE|TARGET_ROOTFS_INITRAMFS|DEVEL|CCACHE)' .config | sort
+          grep -qx 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7000mv3=y' .config \
+            || { echo "::error::F7000MV3 device symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config \
+            || { echo "::error::initramfs symbol missing after defconfig"; tail -n 60 defconfig.log; exit 1; }
+          # clean default set: none of the optional plugin symbols may be on
+          for sym in CONFIG_PACKAGE_luci-app-zte-oc CONFIG_PACKAGE_luci-app-zte-audit \
+                     CONFIG_PACKAGE_zte-audit CONFIG_PACKAGE_luci-app-prism \
+                     CONFIG_PACKAGE_luci-app-flowproxy CONFIG_PACKAGE_luci-app-zmesh; do
+            if grep -qx "${sym}=y" .config; then echo "BAD ${sym} must be off in clean default build"; exit 1; fi
+          done
+
+      - name: Download sources
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log \
+            || make -j4 download V=s 2>&1 | tee -a download.log
+
+      - name: Build firmware
+        working-directory: ZWRT
+        run: |
+          set -o pipefail
+          ccache -z || true
+          make -j"$(nproc)" 2>&1 | tee build.log
+          ccache -s || true
+          df -h /
+
+      - name: Collect images and verify DTS read-only flags
+        working-directory: ZWRT
+        run: |
+          set -eux
+          mkdir -p ../out
+          BASE=bin/targets/zte/zx279133
+          find "$BASE" -maxdepth 1 -type f -print | sort
+          SYS=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3*squashfs-sysupgrade.bin' | head -1)
+          test -n "$SYS"
+          cp -v "$SYS" "../out/$(basename "${SYS%.bin}")-rw.bin"
+          MAN=$(find "$BASE" -maxdepth 1 -type f -name '*f7000mv3.manifest' | head -1)
+          test -n "$MAN"
+          cp -v "$MAN" ../out/zwrt-zte-zx279133-zte_f7000mv3-rw.manifest
+          cp -v "$BASE/profiles.json" ../out/profiles.json
+
+          # Verify the DTB actually compiled into the image has the intended
+          # read-only flags: u-boot/others writable, parameter tags read-only.
+          DTB=$(find build_dir -type f -name 'zx279133-zte-f7000mv3.dtb' | head -1)
+          test -n "$DTB"
+          dtc -I dtb -O dts "$DTB" > ../out/f7000mv3-rw.compiled.dts
+          python3 - <<'PY'
+          import re, sys
+          text = open('../out/f7000mv3-rw.compiled.dts', encoding='utf-8').read()
+          want = {"u-boot": False, "others": False, "parameter tags": True,
+                  "kernel": False, "ubi": False}
+          seen = {}
+          for m in re.finditer(r'partition@[0-9a-fA-F]+\s*\{([^}]*)\}', text, re.S):
+              body = m.group(1)
+              lm = re.search(r'label\s*=\s*"([^"]+)"', body)
+              if not lm:
+                  continue
+              ro = bool(re.search(r'^\s*read-only\s*;', body, re.M))
+              seen[lm.group(1)] = ro
+          print("compiled DTB read-only map:", seen)
+          for name, expected in want.items():
+              if seen.get(name) != expected:
+                  sys.exit(f"DTB check failed: {name} read-only={seen.get(name)} expected={expected}")
+          with open('../out/rw-dtb-check.txt', 'w', encoding='utf-8') as f:
+              f.write("compiled DTB read-only map: %r\n" % (seen,))
+              f.write("PASS: u-boot/others writable; parameter tags read-only\n")
+          print("PASS: DTB read-only flags as intended")
+          PY
+          (cd ../out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -lh ../out
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-rw-${{ steps.upstream.outputs.upstream_sha }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-F7000MV3-rw-buildlogs-${{ github.run_id }}
+          path: |
+            ZWRT/build.log
+            ZWRT/defconfig.log
+            ZWRT/download.log
+            ZWRT/.config
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: zwrt-F7000MV3-rw-${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          name: ZWRT F7000MV3 RW installer ${{ steps.upstream.outputs.tag_date }}-${{ steps.upstream.outputs.upstream_sha }}
+          body: |
+            **RW installer build** for ZTE ZXHN F7000MV3 (`fxfall/ZWRT` next @ `${{ steps.upstream.outputs.upstream_sha }}`).
+
+            Clean upstream default ONU package set (same as the first working F7000MV3 build; no audit/oc/plugin extras).
+            Only difference in the DTS: `u-boot` and `others` are NOT `read-only`, so after flashing this build Linux root can write:
+
+            - `/dev/mtd0` at `0x280000` — U-Boot env (new `bootcmd` chain-loading bootweb first, then the normal kernel FIT)
+            - `/dev/mtd1` at `0x1C0000` (flash `0x4C0000`) — 256 KiB bootweb slot
+
+            `parameter tags` (optical calibration) remains read-only. `files/etc/uci-defaults/99-f7000mv3-drop-nppt-eth0` is included as in every build.
+
+            **Usage / warnings**
+            - This is an installer-only variant, not for daily use. After bootweb + env are installed, flash back a normal build.
+            - Flash with `sysupgrade -n ...-rw.bin` (the sysupgrade package board id stays `zte_f7000mv3` and the 5-partition layout is unchanged).
+            - Back up `/dev/mtd0` (at least the env block `0x280000..0x2A0000`) before writing the env; verify readback + CRC.
+            - A corrupted env falls back to U-Boot default (`zxboot`), which no longer boots -> recovery requires TTL or an external programmer with the full `flash.bin`.
+            - Verify `SHA256SUMS.txt` before flashing.
+          files: out/*
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
