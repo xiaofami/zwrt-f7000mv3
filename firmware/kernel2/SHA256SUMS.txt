@@ -1,0 +1,2 @@
+22e0b21dfe2f62ddee784313ef2ed63f7f1f88c51bb15019911f560d747b3118  zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb
+9304d01de827a96949d95fee1146c105f832dfc70b4a3319dca3fdeb3ab1f3e8  zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin

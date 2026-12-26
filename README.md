@@ -137,31 +137,36 @@
 
 ### 4.1 从原厂首次刷入（2026-12-26 实测路径，免拆机、免 TTL）
 
+> **完整详细步骤见 [`docs/kernel2-刷机法.md`](docs/kernel2-刷机法.md)**（含每一步的命令、预期输出、env 构造方法、失败处理）。下面只是摘要。
+> kernel2 刷机法实测用到的两份固件已放在 [`firmware/kernel2/`](firmware/kernel2/)：`zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb`（15,800,000 字节，SHA256 `22e0b21d…`）和 `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin`（16,445,732 字节，SHA256 `9304d01d…`），原厂 telnet 阶段使用的 `mtdrw` 在 [`tools/mtdrw/`](tools/mtdrw/)。
+
 条件：原厂系统仍能登录并已打开 root telnet（原厂开临时 telnet 并固化为永久 telnet 的做法属于破解步骤，本仓库不展开，且相关凭据不在仓库里）。
 
 1. **连接电脑**：网线接光猫 `lan2`，电脑有线网卡设为静态 `192.168.1.100/24`，不设网关（实测用 `lan2` 成功）。确认 `http://192.168.1.1` 或 telnet 能通。
-2. **准备文件**：下载首次发布里的 `initramfs.itb`（约 15.8 MB）和 `squashfs-sysupgrade.bin`（约 16.4 MB），先核对文件大小和 SHA256。
-3. **上传引导镜像**：把 `mtdrw` 和 `initramfs.itb` 传到光猫。注意原厂 `/tmp` 只有 15 MiB，放不下 15.8 MB 的镜像，所以 `initramfs.itb` 要传到 `/upgtempfile`（100 MiB 内存盘）。上传后先核对两端 SHA256 一致。
+2. **准备文件**：使用 `firmware/kernel2/` 里的 `initramfs.itb`（约 15.8 MB）和 `squashfs-sysupgrade.bin`（约 16.4 MB），先核对文件大小和 SHA256（见 `firmware/kernel2/SHA256SUMS.txt`）。在电脑上起一个本地 HTTP 服务（例如 `python -m http.server 8000 --bind 192.168.1.100`），让光猫用 `curl` 拉取 `mtdrw`、`initramfs.itb` 和 `sysupgrade.bin`。
+3. **上传引导镜像**：把 `mtdrw` 传到 `/tmp/mtdrw` 并 `chmod +x`；把 `initramfs.itb` 传到 `/upgtempfile/initramfs.itb`。注意原厂 `/tmp` 只有 15 MiB，放不下 15.8 MB 的镜像，所以 `initramfs.itb` 要传到 `/upgtempfile`（100 MiB 内存盘）。上传后先核对两端 SHA256 一致。
 4. **把引导镜像写入空闲的 kernel2 分区**（原厂分区表里的 `/dev/mtd8`，物理偏移 `0x3F00000`）：
    ```sh
    /tmp/mtdrw erase /dev/mtd8 0 0x1000000
    /tmp/mtdrw write /dev/mtd8 0 0xF116C0 /upgtempfile/initramfs.itb
+   /tmp/mtdrw read /dev/mtd8 0 0xF116C0 /upgtempfile/verify.bin
+   sha256sum /upgtempfile/verify.bin /upgtempfile/initramfs.itb
    ```
-   其中 `0xF116C0` 就是 15,800,000 字节（首次发布镜像的大小）；写完回读 15,800,000 字节并核对 SHA256 应与本地一致。
-5. **改写 U-Boot 环境变量中的启动命令**（原厂阶段使用 `bootweb_env.py set-bootcmd --write`，写前自动备份原环境变量，写后回读校验 CRC）：
+   其中 `0xF116C0` 就是 15,800,000 字节（本次镜像的大小）；回读 SHA256 必须与本地一致。
+5. **改写 U-Boot 环境变量中的启动命令**（env 位于 `/dev/mtd0` 的 `0x280000`，长 128 KiB；先备份原 env，再修改 `bootcmd` 并回读校验。详细格式、校验方法和可复制的生成代码见 `docs/kernel2-刷机法.md` 第五节）：
    ```text
    mtd read spi-nand0 0x88000000 0x700000 0x1000000; bootm 0x88000000#config-1; mtd read spi-nand0 0x88000000 0x3f00000 0x2800000; bootm 0x88000000#config-1; zxboot
    ```
    含义：先启动 kernel 分区里的系统；失败则启动 kernel2 里的引导镜像；再失败走原厂 `zxboot`。第一次重启时 kernel 分区还是原厂内容，会失败落到第二段进入 initramfs。
 6. **重启进入内存系统**：`reboot` 后约 36 秒，SSH（22 端口）和网页（80 端口）重新上线，确认系统是 `ZWRT 25.12-SNAPSHOT r0-13e8d55`、`cat /proc/mtd` 已是 5 分区。可以先检查 4 个 LAN 口、`zte-ponctl ddm`（校准应为 `applied`）、`zwrt-ppu-selftest --all`。
-7. **写入闪存系统**：把 `squashfs-sysupgrade.bin` 传到 `/tmp` 并核对 SHA256，然后执行：
+7. **写入闪存系统**：把 `squashfs-sysupgrade.bin` 传到 `/tmp/sysupgrade.bin` 并核对 SHA256，然后执行：
    ```sh
    ubidetach -m 4 2>/dev/null || true
    ubiformat /dev/mtd4 -y
-   sysupgrade -n /tmp/squashfs-sysupgrade.bin
+   sysupgrade -n /tmp/sysupgrade.bin
    ```
    第一次从原厂切换过来必须先用 `ubiformat /dev/mtd4` 擦掉旧的 UBI 分区，让新系统从干净分区建立根文件系统。写入过程中 SSH 会断开，约 60 秒后新系统重新上线。
-8. **首次登录**：浏览器打开 `http://192.168.1.1`，用户 `root`，默认空密码；登录后立刻设置密码。需要接光纤上网时，在 PON 配置页填写你的 SN/LOID 和上网参数。
+8. **首次登录**：浏览器打开 `http://192.168.1.1`，用户 `root`，默认空密码；登录后立刻设置密码。需要接光纤上网时，在 PON 配置页填写你的 SN/LOID 和上网参数。本首发版本（13e8d55）首次启动可能多显示一个 `eth0` 2.5GbE 幽灵端口，手动修复命令或升级到后续版本的做法见 `docs/kernel2-刷机法.md` 第八节。
 
 如果走 TTL 串口方式，也可以在 U-Boot 控制台直接 `tftpboot` 加载 `initramfs.itb` 后 `bootm`，后续从第 6 步开始相同；本仓库实测的是上面的 kernel2 过渡法。
 
@@ -287,6 +292,16 @@ files/
 rw/
   zx279133-zte-f7000mv3-rw.dts      开权限版设备树：仅去掉 u-boot、others 的只读属性
   README.md                         说明该变体的差异和用途
+firmware/
+  README.md                         实测固件说明
+  kernel2/
+    zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb           写 kernel2 用的内存引导镜像
+    zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin 写入闪存的系统包
+    SHA256SUMS.txt                  上述两份固件的 SHA256
+tools/
+  mtdrw/                            原厂 telnet 阶段使用的 mtdrw（可执行文件、源码、编译脚本）
+docs/
+  kernel2-刷机法.md                 从原厂首次刷入的详细步骤（命令、env 修改、验收、排错）
 .github/workflows/
   build-f7000mv3.yml                标准版 + 完整版
   build-f7000mv3-clean.yml          干净默认版
@@ -308,6 +323,7 @@ README.md                           本文件
 | 2026-12-26 | `1d4adaf` | 用中文重写 README：目前成果、与 F7005MV3 的对比、固件选择、刷机说明、bootweb 现状 |
 | 2026-12-26 | 本次 | 新增干净默认版（clean）工作流，持续自动编译 258 包干净默认固件；README 更新为指示灯实测全部正常 |
 | 2026-12-27 | 本次 | 接光纤实测正常（PON O5、LOID 认证成功、OMCI 就绪，收光 -18.45 dBm、发光 1.69 dBm，校准 `applied`）；README 已知问题与验收状态更新 |
+| 2026-12-27 | 本次 | 新增 kernel2 刷机法详细文档 `docs/kernel2-刷机法.md`；把实测使用的固化固件放入 `firmware/kernel2/`，原厂阶段使用的 `mtdrw` 放入 `tools/mtdrw/`；README 第四节目录同步 |
 
 最新构建和产物请以仓库 Actions 与 Releases 页面为准。
 
