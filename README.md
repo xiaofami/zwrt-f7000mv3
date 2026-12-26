@@ -27,6 +27,14 @@ Upstream source is unmodified: this repo only injects two board files at build t
 - `*initramfs.itb` — RAM boot image for first migration / rescue
 - `*squashfs-sysupgrade.bin` — flash image for `sysupgrade -n` (16 MiB kernel @ `0x700000` + 233 MiB UBI @ `0x1700000`)
 
+## Files overlay
+
+- `files/etc/uci-defaults/99-f7000mv3-drop-nppt-eth0` — first-boot fix: the NPPT XMAC0 `eth0` netdev is an unused carrier-down conduit on this 4×GE-only board; drop it from `/etc/board.json` (`network.lan.ports`) and `br-lan` so LuCI Port status does not show a phantom "2.5GbE" port.
+
+## Package set
+
+Upstream default ONU package set only (same base as F7005MV3 plain minus the plain-only audit/OC extras): no Prism / FlowProxy / Lumen / dae / mcfast / zmesh / IPTV / audit / OC packages. A F7005MV3 "full" build has 27 additional packages; this build does not.
+
 ## First flash outline (non-destructive to bootloader/calibration)
 
 1. Keep a full stock backup (`dd if=/dev/mtd0 ...`) of the F7000MV3; never erase `u-boot`, `others`, `parameter tags`.

@@ -1,0 +1,18 @@
+#!/bin/sh
+# F7000MV3: ZX279133 NPPT XMAC0 "eth0" netdev is an unused carrier-down conduit
+# (this board has 4 internal GE PHYs only, no 2.5G PHY). Drop it from board.json
+# and br-lan so LuCI Port status does not show a phantom "2.5GbE" port.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "zte,f7000mv3" ] || exit 0
+
+# 1) network config: remove eth0 from the LAN bridge port list
+if [ -f /etc/config/network ] && grep -q "list ports 'eth0'" /etc/config/network; then
+	sed -i "/list ports 'eth0'/d" /etc/config/network
+fi
+
+# 2) board.json: remove "eth0" from network.lan.ports (handles last/middle entry)
+if [ -f /etc/board.json ] && grep -q '"eth0"' /etc/board.json; then
+	tr -d '\n' < /etc/board.json | sed 's/,[[:space:]]*"eth0"//g; s/"eth0",[[:space:]]*//g' > /tmp/board.json.new \
+		&& mv /tmp/board.json.new /etc/board.json
+fi
+
+exit 0
