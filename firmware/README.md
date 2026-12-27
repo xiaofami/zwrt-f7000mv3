@@ -17,7 +17,7 @@ SHA256 见同目录 `SHA256SUMS.txt`。这是**干净默认版**（上游默认 
 
 ## 工具（`../tools/mtdrw/`）
 
-- `mtdrw`：AArch64 静态可执行文件，原厂 telnet 阶段上传到光猫 `/tmp/mtdrw`，用于对 `/dev/mtdN` 做 `info / read / write / erase`（原厂实测使用）。
-- `mtdrw.c`、`build.sh`：源码与交叉编译脚本。
+- `mtdrw`：AArch64 静态可执行文件，**直接取自 `traceless/zte133-flash` 仓库的 `mtdrw/`（上游二进制，非本仓库重新编译）**；原厂 telnet 阶段上传到光猫 `/tmp/mtdrw`，用于对 `/dev/mtdN` 做 `info / read / write / erase`（原厂实测使用）。
+- `mtdrw.c`、`build.sh`、`README.md`：上游随附的源码（按原始二进制反汇编恢复的等价实现）、交叉编译脚本和说明，原样保留；本仓库未用它们重新编译验证。
 
 完整操作步骤见 [`../docs/kernel2-刷机法.md`](../docs/kernel2-刷机法.md)。
