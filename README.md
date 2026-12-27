@@ -138,7 +138,7 @@
 ### 4.1 从原厂首次刷入（2026-12-26 实测路径，免拆机、免 TTL）
 
 > **完整详细步骤见 [`docs/kernel2-刷机法.md`](docs/kernel2-刷机法.md)**（含每一步的命令、预期输出、env 构造方法、失败处理）。下面只是摘要。
-> kernel2 刷机法实测用到的两份固件已放在 [`firmware/kernel2/`](firmware/kernel2/)：`zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb`（15,800,000 字节，SHA256 `22e0b21d…`）和 `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin`（16,445,732 字节，SHA256 `9304d01d…`），原厂 telnet 阶段使用的 `mtdrw` 在 [`tools/mtdrw/`](tools/mtdrw/)。
+> kernel2 刷机法实测用到的两份固件已放在 [`firmware/kernel2/`](firmware/kernel2/)：`zwrt-zte-zx279133-zte_f7000mv3-initramfs.itb`（15,800,000 字节，SHA256 `22e0b21d…`）和 `zwrt-zte-zx279133-zte_f7000mv3-squashfs-sysupgrade.bin`（16,445,732 字节，SHA256 `9304d01d…`），原厂 telnet 阶段使用的 `mtdrw` 在 [`tools/mtdrw/`](tools/mtdrw/)。原厂解锁 telnet 实际使用 [traceless/zte133-flash](https://github.com/traceless/zte133-flash) 的 `zteonu.py`（`--adapt` 开临时 telnet、`--solidify restart` 固化为 `root/Zte521`），`bootweb_env.py` 与 `mtdrw` 也出自同一仓库；详见 `docs/kernel2-刷机法.md` 第零节。
 
 条件：原厂系统仍能登录并已打开 root telnet（原厂开临时 telnet 并固化为永久 telnet 的做法属于破解步骤，本仓库不展开，且相关凭据不在仓库里）。
 
@@ -343,4 +343,5 @@ README.md                           本文件
 - 编译工作流结构参考：[NARIO520/zwrt-f7005mv3](https://github.com/NARIO520/zwrt-f7005mv3)
 - 4×千兆无 2.5G 的 ZX279133 设备树写法参考：上游 `zx279133-skyworth-sk-d849l.dts`
 - ZTE ONU 系列设备树与候选引脚参考：上游 `zx279133-zte-f7005mv3.dts`、`zx279133-zte-f7015mv3.dts`
-- 刷机工具与 bootweb 相关研究参考：[traceless/zte133-flash](https://github.com/traceless/zte133-flash)
+- 原厂解锁 telnet 与刷机工具参考：[traceless/zte133-flash](https://github.com/traceless/zte133-flash)（`zteonu.py`、`aes_ecb.py`、`bootweb_env.py`、`mtdrw` 出处）与 [Septrum101/zteOnu](https://github.com/Septrum101/zteOnu)（`zteOnu.exe`）
+- 刷机工具与 bootweb 相关研究参考：同上

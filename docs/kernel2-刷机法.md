@@ -7,6 +7,34 @@
 
 ---
 
+## 零、这次实际是怎么刷的，以及工具出处
+
+**最终执行的步骤就是本文写的内容**，区别只是当时不是人工逐条敲命令：2026-12-26 刷机时，电脑端的临时脚本（起 HTTP 服务、登原厂 telnet、上传文件、回读校验、写 kernel2、改 env、重启后 SSH 写入系统）把第 1～7 步串起来自动跑了；操作者在真正不可逆的那一步（`ubiformat /dev/mtd4` + `sysupgrade -n`）做了确认。所以“确认一下就刷好了”的体感是正常的——脚本替你执行了下面这些命令，没有跳过任何一步。本文把这些步骤展开成可以手工复现的命令。
+
+用到的工具出处如下（也都是这次实际使用的版本）：
+
+| 工具 | 在本次刷机中的作用 | 出处 |
+| --- | --- | --- |
+| `zteonu.py`、`aes_ecb.py` | 在已知原厂超管账号的前提下开启临时 telnet，并固化为永久 telnet（`root / Zte521`） | [traceless/zte133-flash](https://github.com/traceless/zte133-flash) 的 `flash-script/`（本地使用版本 HEAD `d0ab356`，2026-12-23）。`zteonu.py` 是 zteOnu-adapt 的 Python 移植，协议逆向自 `fac_open_gui` / `Zte_Telnet_open1009.exe` |
+| `mtdrw` | 原厂 telnet 下对 `/dev/mtdN` 做 raw MTD 的 `info/read/write/erase`：上传 `initramfs.itb` 后写 `kernel2`，以及读写 `0x280000` 的 env | 同仓库 `mtdrw/`（`mtdrw.c` 是按原始二进制反汇编恢复的等价实现，接口与输出一致）。本次用的可执行文件和源码已原样放入本仓库 [`tools/mtdrw/`](../tools/mtdrw/)（二进制 SHA256 `14de0b9c…`） |
+| `bootweb_env.py`（连同 `bootweb_mtdrw.py`、`boards.py`） | 本次实际用它读取设备当前 env、修改 `bootcmd` 并写回校验（写前自动备份 `env.orig.<时间>.bin`） | 同仓库 `flash-script/`。F7000MV3 与 F7005MV3 的 env 位置和大小相同（`0x280000`，128 KiB），所以直接用 `--board f7005mv3` 的默认参数加 `--value` 指定 F7000 的三段式命令 |
+| `zteOnu.exe`（可选替代） | 已知超管账号时开启 telnet 的现成可执行程序 | [Septrum101/zteOnu](https://github.com/Septrum101/zteOnu)（`vhu231` 的修改编译版） |
+
+`zteonu.py` 开 telnet 的典型命令（不含任何真实账号、密码和 MAC）：
+
+```text
+# 1) 只用超管账号开临时 telnet（不写永久配置）
+python zteonu.py --ip 192.168.1.1 --user <原厂超管账号> --pass "<原厂超管密码>" --mac <电脑有线网卡MAC> --adapt
+# 2) 确认临时 telnet 可登录后，固化为永久 telnet（root / Zte521，原地重启 telnetd，不重启光猫）
+python zteonu.py --ip 192.168.1.1 --user <原厂超管账号> --pass "<原厂超管密码>" --mac <电脑有线网卡MAC> --adapt --solidify restart
+```
+
+- `--mac` 填**电脑有线网卡的 MAC**（Windows 上必须手填，格式如 `AA-BB-CC-DD-EE-FF`）；不知道超管密码时这些工具无法工作。
+- 这些破解工具、超管密码都不在本仓库中，需要从上面的上游仓库自行获取并承担相应风险。
+- 当时 `env` 是用 `bootweb_env.py` 从**设备当前 env** 修改 `bootcmd` 后写回的；本文 5.2 节给的“从整片备份生成 `env.new.bin`”是等价的手工方法（已核对三份原厂 env 完全一致：整片备份切片、分区切片、写前备份），任选其一即可，核心都是只替换 `bootcmd` 并重算 CRC32。
+
+---
+
 ## 一、原理：为什么叫 kernel2 过渡法
 
 F7000MV3 的原厂 SPI-NAND 分区表（`cat /proc/mtd`，共 14 个节点，大小/偏移与 F7005MV3 一致）：
@@ -231,7 +259,7 @@ print("wrote env.new.bin")
 > 如果你之前用 `bootweb_env.py` 之类的工具改过 env，请以设备**当前** env 为准：先在光猫里执行
 > `/tmp/mtdrw read /dev/mtd0 0x280000 0x20000 /upgtempfile/env.cur.bin`
 > 再把 `env.cur.bin` 取回电脑替换上面脚本里的 `flash[0x280000:0x2a0000]`。
-> 我们实测时也用过 `bootweb_env.py`（F7000 与 F7005 的 env 偏移/大小相同：`0x280000`、128 KiB）：
+> 我们实测时也用过 `bootweb_env.py`（来自 [traceless/zte133-flash](https://github.com/traceless/zte133-flash)，F7000 与 F7005 的 env 偏移/大小相同：`0x280000`、128 KiB）：
 > `bootweb_env.py --board f7005mv3 set-bootcmd --value "<上面的三段式>" --write --i-have-ttl`。
 
 ### 5.3 写入 env 并回读校验
